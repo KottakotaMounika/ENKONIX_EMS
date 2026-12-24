@@ -75,31 +75,18 @@ export default function ChatPage() {
   useEffect(() => {
     const loadDirectory = async () => {
       try {
-        const [empSnap, userSnap] = await Promise.all([
-          getDocs(collection(db, "employees")),
-          getDocs(collection(db, "users")),
-        ]);
+        // Read-only minimal chat directory (server rules deny broad employee/user listing).
+        const dirSnap = await getDocs(collection(db, "chatDirectory"));
         const byKey = new Map<string, Employee>();
-        empSnap.docs.forEach((d) => {
+        dirSnap.docs.forEach((d) => {
           const data = d.data();
           const key = (data.email || d.id).toLowerCase();
           byKey.set(key, {
-            id: d.id,
+            id: data.uid || d.id,
             name: data.name || data.email || "Employee",
             email: data.email,
             online: data.online,
           });
-        });
-        userSnap.docs.forEach((d) => {
-          const data = d.data();
-          const key = (data.email || d.id).toLowerCase();
-          if (!byKey.has(key)) {
-            byKey.set(key, {
-              id: data.uid || d.id,
-              name: data.fullName || data.name || data.email || "User",
-              email: data.email,
-            });
-          }
         });
         const all = Array.from(byKey.values());
         const self = all.find(
@@ -160,10 +147,7 @@ export default function ChatPage() {
     return () => unsub();
   }, [chatId, chatMode]);
 
-  const isAdmin =
-    user?.email?.toLowerCase() === "hr@enkonix.in" ||
-    useAuthStore.getState().userData?.role === "admin" ||
-    useAuthStore.getState().userData?.role === "super_admin";
+  const isAdmin = useAuthStore.getState().userData?.role === "admin";
 
   const clearChatHistory = async () => {
     if (!isAdmin) {

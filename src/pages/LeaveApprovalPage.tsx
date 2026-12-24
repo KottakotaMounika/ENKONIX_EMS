@@ -310,6 +310,11 @@ export default function LeaveApprovalsPage() {
     const leaveSnap = await getDoc(leaveRef);
     const summarySnap = await getDoc(summaryRef);
 
+    if (status === "accepted" && !isWorkingDay(date)) {
+      alert("Cannot approve leave for a non-working day (weekend).");
+      return;
+    }
+
     await updateDoc(leaveRef, {
       status,
       hrComment: comment,
@@ -317,12 +322,6 @@ export default function LeaveApprovalsPage() {
 
     if (status === "accepted" && leaveSnap.exists()) {
       const leaveData = leaveSnap.data();
-      
-      // Check if it's a working day
-      if (!isWorkingDay(date)) {
-        alert("Cannot approve leave for a non-working day (weekend).");
-        return;
-      }
 
       // Get current month's working days
       const [year, monthNum] = month.split("-").map(Number);

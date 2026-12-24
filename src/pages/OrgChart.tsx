@@ -13,6 +13,8 @@ import {
   orderBy,
 } from "firebase/firestore";
 import { useNavigate } from "react-router-dom";
+import { useAuthStore } from "../store/authStore";
+import { hasPermission } from "../lib/rbac";
 
 // Node type for doubly linked list org chart
 interface OrgNode {
@@ -36,6 +38,8 @@ const OrgChart: React.FC = () => {
   const [connectionStyle, setConnectionStyle] = useState<'straight' | 'curved' | 'elbow'>('straight');
   const [zoom, setZoom] = useState(1);
   const navigate = useNavigate();
+  const { userData } = useAuthStore();
+  const canEditOrgChart = hasPermission(userData?.role, userData?.email, 'orgchart:edit');
 
   // --- SVG connector logic ---
   // Store refs for each node by id
@@ -285,11 +289,13 @@ const OrgChart: React.FC = () => {
                 <span className="font-bold text-base mb-0.5 text-gray-800 dark:text-gray-100">{node.name}</span>
                 <span className="text-xs opacity-80 text-gray-600 dark:text-gray-300">{node.position}</span>
               </div>
-              <div className="flex gap-1 mt-2">
-                <button className="text-xs text-white bg-blue-400 hover:bg-blue-500 px-2 py-0.5 rounded transition" onClick={() => handleEdit(node)}>Edit</button>
-                <button className="text-xs text-white bg-red-400 hover:bg-red-500 px-2 py-0.5 rounded transition" onClick={() => handleDelete(node.id)}>Delete</button>
-                <button className="text-xs text-white bg-green-400 hover:bg-green-500 px-2 py-0.5 rounded transition" onClick={() => { setParentId(node.id); setEditingId(null); setForm({ name: "", position: "" }); }}>Add Child</button>
-              </div>
+              {canEditOrgChart && (
+                <div className="flex gap-1 mt-2">
+                  <button className="text-xs text-white bg-blue-400 hover:bg-blue-500 px-2 py-0.5 rounded transition" onClick={() => handleEdit(node)}>Edit</button>
+                  <button className="text-xs text-white bg-red-400 hover:bg-red-500 px-2 py-0.5 rounded transition" onClick={() => handleDelete(node.id)}>Delete</button>
+                  <button className="text-xs text-white bg-green-400 hover:bg-green-500 px-2 py-0.5 rounded transition" onClick={() => { setParentId(node.id); setEditingId(null); setForm({ name: "", position: "" }); }}>Add Child</button>
+                </div>
+              )}
             </div>
             {node.children && node.children.length > 0 && expanded[node.id] !== false && (
               <div className={`org-h-tree-children${isManyChildren ? ' org-h-tree-children-wrap' : ''}`}>
@@ -351,32 +357,34 @@ const OrgChart: React.FC = () => {
           Reset
         </button>
       </div>
-      <form onSubmit={handleSubmit} className="mb-6 flex gap-2 flex-wrap">
-        <input
-          type="text"
-          placeholder="Name"
-          value={form.name}
-          onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-          className="border px-2 py-1 rounded"
-          required
-        />
-        <input
-          type="text"
-          placeholder="Position"
-          value={form.position}
-          onChange={(e) => setForm((f) => ({ ...f, position: e.target.value }))}
-          className="border px-2 py-1 rounded"
-          required
-        />
-        <button type="submit" className="bg-blue-400 hover:bg-blue-500 text-white px-4 py-1 rounded transition">
-          {editingId ? "Update" : parentId ? "Add Child" : "Add Root"}
-        </button>
-        {editingId && (
-          <button type="button" className="ml-2 text-gray-500" onClick={() => { setEditingId(null); setForm({ name: "", position: "" }); setParentId(null); }}>
-            Cancel
+      {canEditOrgChart && (
+        <form onSubmit={handleSubmit} className="mb-6 flex gap-2 flex-wrap">
+          <input
+            type="text"
+            placeholder="Name"
+            value={form.name}
+            onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+            className="border px-2 py-1 rounded"
+            required
+          />
+          <input
+            type="text"
+            placeholder="Position"
+            value={form.position}
+            onChange={(e) => setForm((f) => ({ ...f, position: e.target.value }))}
+            className="border px-2 py-1 rounded"
+            required
+          />
+          <button type="submit" className="bg-blue-400 hover:bg-blue-500 text-white px-4 py-1 rounded transition">
+            {editingId ? "Update" : parentId ? "Add Child" : "Add Root"}
           </button>
-        )}
-      </form>
+          {editingId && (
+            <button type="button" className="ml-2 text-gray-500" onClick={() => { setEditingId(null); setForm({ name: "", position: "" }); setParentId(null); }}>
+              Cancel
+            </button>
+          )}
+        </form>
+      )}
       <div className="overflow-x-auto flex justify-center" style={{position: 'relative', minHeight: 300}}>
         <div
           className="org-h-tree-container"

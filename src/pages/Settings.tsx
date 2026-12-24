@@ -27,7 +27,7 @@ import {
 } from "firebase/firestore";
 
 // Types
-type UserRole = 'admin' | 'manager' | 'employee';
+type UserRole = 'admin' | 'employee';
 
 interface User {
   id: string;
@@ -100,18 +100,6 @@ const DEFAULT_ROLES = [
   },
   {
     id: '2',
-    name: 'Manager',
-    description: 'Can manage team members and view reports',
-    permissions: {
-      view: ['dashboard', 'team', 'reports', 'attendance', 'leave'],
-      edit: ['team', 'attendance', 'leave'],
-      delete: []
-    },
-    createdAt: new Date(),
-    updatedAt: new Date()
-  },
-  {
-    id: '3',
     name: 'Employee',
     description: 'Basic access to view own data and request time off',
     permissions: {
@@ -280,38 +268,76 @@ const Settings: React.FC = () => {
     setInviteSuccess('');
     
     try {
-      // Create a temporary password
-      const tempPassword = Math.random().toString(36).slice(-10);
-      
-      // Create user in Firebase Auth
-      const { user: newUser } = await createUserWithEmailAndPassword(auth, inviteEmail, tempPassword);
-      
-      // Create user document in Firestore
-      const userData = {
-        email: inviteEmail,
+      if (inviteRole !== 'admin' && inviteRole !== 'employee') {
+        setInviteError('Only Admin and Employee roles are supported.');
+        return;
+      }
+      const mainAuth = getAuth();
+      const normalizedEmail = inviteEmail.trim().toLowerCase();
+      // Ephemeral random password, never stored or displayed to anyone.
+      const bytes = new Uint8Array(24);
+      crypto.getRandomValues(bytes);
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*';
+      const tempPassword = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+
+      // Secondary Auth instance keeps the administrator signed in.
+      const { initializeApp, getApps } = await import('firebase/app');
+      const { getAuth: getNamedAuth, connectAuthEmulator } = await import('firebase/auth');
+      const app = getApps().find(a => a.name === 'SettingsProvisioning')
+        || initializeApp(mainAuth.app.options, 'SettingsProvisioning');
+      const secondaryAuth = getNamedAuth(app);
+      if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
+        try {
+          connectAuthEmulator(secondaryAuth, `http://localhost:${import.meta.env.VITE_AUTH_EMULATOR_PORT || '9099'}`, { disableWarnings: true });
+        } catch { /* already connected */ }
+      }
+      const { user: newUser } = await createUserWithEmailAndPassword(secondaryAuth, normalizedEmail, tempPassword);
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'users', newUser.uid), {
+        uid: newUser.uid,
+        email: normalizedEmail,
         role: inviteRole,
+        fullName: normalizedEmail.split('@')[0],
+        status: 'active',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-        isActive: false // User needs to complete setup
-      };
-      
-      await setDoc(doc(db, 'users', newUser.uid), userData);
-      
-      // Create a pending invite record
-      const inviteData = {
-        email: inviteEmail,
+        createdBy: mainAuth.currentUser?.uid || '',
+      });
+      batch.set(doc(db, 'chatDirectory', newUser.uid), {
+        uid: newUser.uid,
+        name: normalizedEmail.split('@')[0],
+        email: normalizedEmail,
+        online: false,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(collection(db, 'auditLogs')), {
+        actorUid: mainAuth.currentUser?.uid || '',
+        action: 'user.invite',
+        targetUid: newUser.uid,
+        targetEmail: normalizedEmail,
         role: inviteRole,
+        timestamp: serverTimestamp(),
+      });
+      await batch.commit();
+
+      await addDoc(collection(db, 'pendingInvites'), {
+        email: normalizedEmail,
+        role: inviteRole,
+        uid: newUser.uid,
         createdAt: serverTimestamp(),
-        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
-        status: 'pending'
-      };
-      
-      await addDoc(collection(db, 'pendingInvites'), inviteData);
-      
-      // Send password reset email (this will allow user to set their own password)
-      await sendPasswordResetEmail(auth, inviteEmail);
-      
-      setInviteSuccess(`Invitation sent to ${inviteEmail}`);
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        status: 'pending',
+      });
+
+      let emailDelivery = 'Password setup email could not be sent (local emulator has no email provider).';
+      try {
+        await sendPasswordResetEmail(secondaryAuth, normalizedEmail);
+        emailDelivery = 'Password setup email requested.';
+      } catch { /* expected on emulator */ }
+      await secondaryAuth.signOut();
+
+      setInviteSuccess(`Account created for ${normalizedEmail} as ${inviteRole}. ${emailDelivery}`);
       setInviteEmail('');
       
       // Refresh the users list
@@ -498,17 +524,30 @@ const Settings: React.FC = () => {
     }
   };
   
-  // Function to assign a role to a user
+  // Function to assign one of the two canonical roles to a user (admins only).
   const assignUserRole = async (userId: string, roleId: string) => {
+    if (roleId !== 'admin' && roleId !== 'employee') {
+      alert('Only Admin and Employee roles are allowed.');
+      return;
+    }
+    if (!window.confirm(`Change role to ${roleId}? This will be recorded in the audit log.`)) return;
     try {
       const userRef = doc(db, 'users', userId);
       await updateDoc(userRef, { role: roleId });
-      
-      setUsers(users.map(user => 
+      await addDoc(collection(db, 'auditLogs'), {
+        actorUid: getAuth().currentUser?.uid || '',
+        action: 'role.assign',
+        targetUid: userId,
+        fromRole: users.find(u => u.id === userId)?.role || null,
+        toRole: roleId,
+        timestamp: serverTimestamp(),
+      });
+      setUsers(users.map(user =>
         user.id === userId ? { ...user, role: roleId as UserRole } : user
       ));
     } catch (error) {
       console.error('Error updating user role:', error);
+      alert('Failed to update user role. Check permissions.');
     }
   };
 
@@ -915,11 +954,8 @@ const Settings: React.FC = () => {
                               value={user.role}
                               onChange={(e) => assignUserRole(user.id, e.target.value)}
                             >
-                              {roles.map((role) => (
-                                <option key={role.id} value={role.id}>
-                                  {role.name}
-                                </option>
-                              ))}
+                              <option value="admin">Admin</option>
+                              <option value="employee">Employee</option>
                             </select>
                           </td>
                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-300">
@@ -969,13 +1005,9 @@ const Settings: React.FC = () => {
               <div className="space-y-6">
                 <div className="flex justify-between items-center">
                   <h3 className="text-md font-medium text-gray-900 dark:text-white">Roles & Permissions</h3>
-                  <button 
-                    className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-                    onClick={() => setShowAddRoleModal(true)}
-                  >
-                    <Shield className="h-4 w-4 mr-1" />
-                    Add Role
-                  </button>
+                  <span className="text-xs text-gray-500 dark:text-gray-400">
+                    Fixed two-role model: Admin and Employee. Additional roles are not permitted.
+                  </span>
                 </div>
 
                 <div className="space-y-4">
@@ -990,59 +1022,9 @@ const Settings: React.FC = () => {
                             {role.description || 'No description provided'}
                           </p>
                         </div>
-                        <div className="flex space-x-2">
-                              {activeRoleEdit === role.id ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="inline-flex items-center px-2.5 py-1.5 border border-transparent text-xs font-medium rounded text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 mr-2"
-                                    onClick={async () => {
-                                      const newName = window.prompt('Enter new role name:', role.name);
-                                      if (newName && newName !== role.name) {
-                                        const success = await updateRole(role.id, { name: newName });
-                                        if (success) setActiveRoleEdit(null);
-                                      } else {
-                                        setActiveRoleEdit(null);
-                                      }
-                                    }}
-                                  >
-                                    <Save className="h-3 w-3 mr-1" />
-                                    Save
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="inline-flex items-center px-2.5 py-1.5 border border-gray-300 shadow-sm text-xs font-medium rounded text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-                                    onClick={() => setActiveRoleEdit(null)}
-                                  >
-                                    <X className="h-3 w-3 mr-1" />
-                                    Cancel
-                                  </button>
-                                </>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="inline-flex items-center px-2.5 py-1.5 border border-gray-300 shadow-sm text-xs font-medium rounded text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 mr-2"
-                                  onClick={() => setActiveRoleEdit(role.id)}
-                                >
-                                  <Edit className="h-3 w-3 mr-1" />
-                                  Edit
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className="inline-flex items-center px-2.5 py-1.5 border border-transparent text-xs font-medium rounded text-white bg-red-600 hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500"
-                                onClick={async () => {
-                                  if (window.confirm(`Are you sure you want to delete the "${role.name}" role?`)) {
-                                    await deleteRole(role.id);
-                                  }
-                                }}
-                                disabled={['admin', 'manager', 'employee'].some(name => 
-                                  role.name.toLowerCase().includes(name.toLowerCase())
-                                )}
-                              >                          <Trash2 className="h-3 w-3 mr-1" />
-                            Delete
-                          </button>
-                        </div>
+                        <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                          System role (read-only)
+                        </span>
                       </div>
                       <div className="border-t border-gray-200 dark:border-gray-700">
                         <div className="overflow-x-auto">
@@ -1076,7 +1058,7 @@ const Settings: React.FC = () => {
                                         className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
                                         checked={hasPermission(role, permissionType, module) || hasPermission(role, permissionType, 'all')}
                                         onChange={() => togglePermission(role.id, permissionType, module)}
-                                        disabled={permissionType === 'delete' && !hasPermission(role, 'edit', module) && !hasPermission(role, 'edit', 'all')}
+                                        disabled={true}
                                       />
                                     </td>
                                   ))}
@@ -1250,7 +1232,6 @@ const Settings: React.FC = () => {
                       required
                     >
                       <option value="admin">Admin</option>
-                      <option value="manager">Manager</option>
                       <option value="employee">Employee</option>
                     </select>
                   </div>

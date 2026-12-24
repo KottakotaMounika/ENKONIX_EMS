@@ -5,110 +5,92 @@ import {
   getPermissionsForRole,
   hasPermission,
   canAccessRoute,
+  isAdminRole,
+  LEGACY_ROLE_MAP,
 } from '../../src/lib/rbac.ts';
 
-describe('RBAC Role Normalization', () => {
-  it('treats hr@enkonix.in as super_admin regardless of role string', () => {
-    assert.equal(normalizeRole('employee', 'hr@enkonix.in'), 'super_admin');
-    assert.equal(normalizeRole(null, 'HR@ENKONIX.IN'), 'super_admin');
+describe('Two-role normalization (admin | employee)', () => {
+  it('never elevates by email address', () => {
+    assert.equal(normalizeRole('employee', 'hr@enkonix.in'), 'employee');
+    assert.equal(normalizeRole(null, 'HR@ENKONIX.IN'), 'employee');
+    assert.equal(isAdminRole('employee', 'hr@enkonix.in'), false);
   });
 
-  it('maps manager aliases to manager', () => {
-    assert.equal(normalizeRole('manager', 'a@b.com'), 'manager');
-    assert.equal(normalizeRole('project_manager', 'a@b.com'), 'manager');
-    assert.equal(normalizeRole('team_lead', 'a@b.com'), 'manager');
+  it('maps explicit admin aliases only', () => {
+    assert.equal(normalizeRole('admin', 'a@b.com'), 'admin');
+    assert.equal(normalizeRole('super_admin', 'a@b.com'), 'admin');
+    assert.equal(normalizeRole('hr', 'a@b.com'), 'admin');
+    assert.equal(normalizeRole('ADMIN', 'a@b.com'), 'admin');
   });
 
-  it('maps employee aliases and unknown roles to employee', () => {
-    assert.equal(normalizeRole('employee', 'a@b.com'), 'employee');
-    assert.equal(normalizeRole('developer', 'a@b.com'), 'employee');
-    assert.equal(normalizeRole('qa', 'a@b.com'), 'employee');
-    assert.equal(normalizeRole('member', 'a@b.com'), 'employee');
-    assert.equal(normalizeRole('user', 'a@b.com'), 'employee');
+  it('maps every legacy non-admin role to employee', () => {
+    for (const legacy of ['manager', 'project_manager', 'team_lead', 'developer', 'designer', 'qa', 'marketing', 'sales', 'member', 'employee']) {
+      assert.equal(normalizeRole(legacy, 'a@b.com'), 'employee', legacy);
+    }
+    assert.equal(normalizeRole('unknown', 'a@b.com'), 'employee');
     assert.equal(normalizeRole('', 'a@b.com'), 'employee');
+    assert.equal(normalizeRole(null, null), 'employee');
+  });
+
+  it('exposes an explicit auditable legacy mapping with only two target roles', () => {
+    assert.ok(Object.keys(LEGACY_ROLE_MAP).length >= 10);
+    assert.deepEqual(
+      [...new Set(Object.values(LEGACY_ROLE_MAP))].sort(),
+      ['admin', 'employee']
+    );
   });
 });
 
-describe('RBAC Route Scopes', () => {
-  it('grants Admin / Super Admin access to all routes', () => {
+describe('Route scopes', () => {
+  it('grants Admin every mapped route', () => {
     for (const route of [
-      '/',
-      '/SalaryForm',
-      '/GeneratePayslip',
-      '/ManageEmployes',
-      '/OfficeIPConfig',
-      '/settings',
-      '/admin-setup',
-      '/UserPayslip',
+      '/', '/SalaryForm', '/GeneratePayslip', '/ManageEmployes', '/users',
+      '/OfficeIPConfig', '/settings', '/admin-setup', '/UserPayslip',
+      '/LeaveApprovalPage', '/complaint-management', '/onboarding',
+      '/offboarding', '/performance', '/training', '/recruitment', '/audit-logs',
     ]) {
       assert.equal(canAccessRoute('admin', 'admin@enkonix.in', route), true, route);
       assert.equal(canAccessRoute('super_admin', 'sa@enkonix.in', route), true, route);
+      assert.equal(canAccessRoute('hr', 'hr2@enkonix.in', route), true, route);
     }
   });
 
-  it('scopes HR to HR/payroll routes and excludes system settings & OfficeIPConfig', () => {
-    assert.equal(canAccessRoute('hr', 'hr2@enkonix.in', '/SalaryForm'), true);
-    assert.equal(canAccessRoute('hr', 'hr2@enkonix.in', '/GeneratePayslip'), true);
-    assert.equal(canAccessRoute('hr', 'hr2@enkonix.in', '/ManageEmployes'), true);
-    assert.equal(canAccessRoute('hr', 'hr2@enkonix.in', '/LeaveApprovalPage'), true);
-    assert.equal(canAccessRoute('hr', 'hr2@enkonix.in', '/OfficeIPConfig'), false);
-    assert.equal(canAccessRoute('hr', 'hr2@enkonix.in', '/settings'), false);
-    assert.equal(canAccessRoute('hr', 'hr2@enkonix.in', '/admin-setup'), false);
-  });
-
-  it('scopes Manager to team operations and excludes payroll & employee provisioning', () => {
-    assert.equal(canAccessRoute('manager', 'mgr@enkonix.in', '/'), true);
-    assert.equal(canAccessRoute('manager', 'mgr@enkonix.in', '/attendance'), true);
-    assert.equal(canAccessRoute('manager', 'mgr@enkonix.in', '/LeaveApprovalPage'), true);
-    assert.equal(canAccessRoute('manager', 'mgr@enkonix.in', '/UserPayslip'), true);
+  it('maps legacy Manager to employee and blocks all admin routes', () => {
+    assert.equal(canAccessRoute('manager', 'mgr@enkonix.in', '/LeaveApprovalPage'), false);
     assert.equal(canAccessRoute('manager', 'mgr@enkonix.in', '/SalaryForm'), false);
-    assert.equal(canAccessRoute('manager', 'mgr@enkonix.in', '/GeneratePayslip'), false);
-    assert.equal(canAccessRoute('manager', 'mgr@enkonix.in', '/ManageEmployes'), false);
-    assert.equal(canAccessRoute('manager', 'mgr@enkonix.in', '/OfficeIPConfig'), false);
-    assert.equal(canAccessRoute('manager', 'mgr@enkonix.in', '/settings'), false);
+    assert.equal(canAccessRoute('manager', 'mgr@enkonix.in', '/'), true);
   });
 
   it('scopes Employee to self-service routes only', () => {
     for (const allowed of [
-      '/',
-      '/attendance',
-      '/UserPayslip',
-      '/ChatMeetingPage',
-      '/CheckDevice',
-      '/Chatbot',
-      '/voting',
-      '/org-chart',
-      '/leave-request',
-      '/bug-report',
+      '/', '/attendance', '/UserPayslip', '/ChatMeetingPage', '/CheckDevice',
+      '/Chatbot', '/voting', '/org-chart', '/leave-request', '/bug-report',
+      '/projects', '/tasks', '/my-onboarding', '/my-performance', '/my-training',
     ]) {
       assert.equal(canAccessRoute('employee', 'emp@enkonix.in', allowed), true, allowed);
     }
-
     for (const denied of [
-      '/SalaryForm',
-      '/GeneratePayslip',
-      '/ManageEmployes',
-      '/users',
-      '/OfficeIPConfig',
-      '/WorkLocationAssignment',
-      '/ShiftAssign',
-      '/LeaveApprovalPage',
-      '/Faqadmin',
-      '/complaint-management',
-      '/settings',
-      '/admin-setup',
+      '/SalaryForm', '/GeneratePayslip', '/ManageEmployes', '/users',
+      '/OfficeIPConfig', '/WorkLocationAssignment', '/ShiftAssign',
+      '/LeaveApprovalPage', '/Faqadmin', '/complaint-management',
+      '/settings', '/admin-setup', '/onboarding', '/offboarding',
+      '/performance', '/training', '/recruitment', '/audit-logs', '/ai-dashboard',
     ]) {
       assert.equal(canAccessRoute('employee', 'emp@enkonix.in', denied), false, denied);
     }
   });
 });
 
-describe('RBAC Permissions', () => {
-  it('returns distinct permission sets per role', () => {
+describe('Permissions', () => {
+  it('returns distinct permission sets for the two roles', () => {
     const empPerms = getPermissionsForRole('employee', 'emp@enkonix.in');
     assert.equal(empPerms.includes('payslip:view_own'), true);
+    assert.equal(empPerms.includes('task:update_own'), true);
+    assert.equal(empPerms.includes('orgchart:edit'), false);
     assert.equal(empPerms.includes('salary:manage'), false);
-    assert.equal(hasPermission('manager', 'mgr@enkonix.in', 'leave:approve'), true);
+    assert.equal(hasPermission('manager', 'mgr@enkonix.in', 'leave:approve'), false);
     assert.equal(hasPermission('employee', 'emp@enkonix.in', 'leave:approve'), false);
+    assert.equal(hasPermission('admin', 'admin@enkonix.in', 'leave:approve'), true);
+    assert.equal(hasPermission('admin', 'admin@enkonix.in', 'audit:view'), true);
   });
 });

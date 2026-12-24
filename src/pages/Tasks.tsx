@@ -1,11 +1,20 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from 'react-query';
-import { collection, addDoc, updateDoc, deleteDoc, doc, getDocs, query, where, serverTimestamp } from 'firebase/firestore';
+import {
+  collection, addDoc, updateDoc, deleteDoc, doc, getDocs, query, where, serverTimestamp,
+} from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useAuthStore } from '../store/authStore';
-import { normalizeRole } from '../lib/rbac';
-import { PlusCircle, Edit2, Trash2, Calendar, Users, CheckCircle, Clock, AlertTriangle } from 'lucide-react';
+import { hasPermission } from '../lib/rbac';
+import { PlusCircle, Edit2, Trash2, Calendar, Users, CheckCircle, Clock, AlertTriangle, MessageSquare } from 'lucide-react';
 import toast from 'react-hot-toast';
+
+interface TaskComment {
+  uid: string;
+  name: string;
+  text: string;
+  createdAt: any;
+}
 
 interface Task {
   id: string;
@@ -16,55 +25,33 @@ interface Task {
   project_id: string;
   assigned_to: string;
   created_by: string;
+  comments?: TaskComment[];
   created_at: any;
 }
 
-// --- AI Task Panel ---
 function AITaskPanel({ tasks }: { tasks: Task[] }) {
-  // Overdue tasks
   const overdue = React.useMemo(() => tasks.filter(t => t.status === 'overdue'), [tasks]);
-  // In progress
   const inProgress = React.useMemo(() => tasks.filter(t => t.status === 'in_progress'), [tasks]);
-  // Completed
   const completed = React.useMemo(() => tasks.filter(t => t.status === 'completed'), [tasks]);
-  // Productivity tip
-  const tip = overdue.length > 0 ? 'Focus on overdue tasks first!' : inProgress.length > 0 ? 'Keep up the momentum on in-progress tasks.' : 'Great job! All tasks are up to date.';
-  const [expanded, setExpanded] = React.useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const insights = [
+    `${overdue.length} overdue task(s)`,
+    `${inProgress.length} in-progress task(s)`,
+    `${completed.length} completed task(s)`,
+  ];
   return (
-    <div className="mb-6 bg-gradient-to-br from-blue-50 via-yellow-50 to-green-50 dark:from-gray-900 dark:via-gray-800 dark:to-gray-900 rounded-xl shadow p-4">
-      <div className="flex justify-between items-center mb-2">
-        <h3 className="font-bold text-blue-700 dark:text-blue-300 flex items-center gap-2">🤖 AI Task Insights</h3>
-        <button onClick={() => setExpanded(e => !e)} className="text-xs text-blue-600 dark:text-blue-300 underline">{expanded ? 'Hide' : 'Show'}</button>
+    <div className="bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-gray-800 dark:to-gray-900 border border-blue-200 dark:border-gray-700 rounded-lg p-4 mb-6">
+      <div className="flex items-center justify-between">
+        <h3 className="font-semibold text-blue-800 dark:text-blue-300">Task Insights</h3>
+        <button onClick={() => setExpanded(e => !e)} className="text-xs text-blue-600 dark:text-blue-300 underline">
+          {expanded ? 'Hide' : 'Show'}
+        </button>
       </div>
       {expanded && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div>
-            <h4 className="font-semibold text-red-700 dark:text-red-300 mb-1 text-xs flex items-center gap-1">⚠️ Overdue Tasks</h4>
-            {overdue.length === 0 ? <div className="text-xs text-gray-400">None</div> : (
-              <ul className="text-xs text-gray-700 dark:text-gray-200 space-y-1">
-                {overdue.map((t, i) => <li key={i}>{t.title}</li>)}
-              </ul>
-            )}
-          </div>
-          <div>
-            <h4 className="font-semibold text-yellow-700 dark:text-yellow-300 mb-1 text-xs flex items-center gap-1">🚧 In Progress</h4>
-            {inProgress.length === 0 ? <div className="text-xs text-gray-400">None</div> : (
-              <ul className="text-xs text-gray-700 dark:text-gray-200 space-y-1">
-                {inProgress.map((t, i) => <li key={i}>{t.title}</li>)}
-              </ul>
-            )}
-          </div>
-          <div>
-            <h4 className="font-semibold text-green-700 dark:text-green-300 mb-1 text-xs flex items-center gap-1">✅ Completed</h4>
-            {completed.length === 0 ? <div className="text-xs text-gray-400">None</div> : (
-              <ul className="text-xs text-gray-700 dark:text-gray-200 space-y-1">
-                {completed.map((t, i) => <li key={i}>{t.title}</li>)}
-              </ul>
-            )}
-          </div>
-        </div>
+        <ul className="mt-3 space-y-1 text-sm text-gray-700 dark:text-gray-300">
+          {insights.map(i => <li key={i}>• {i}</li>)}
+        </ul>
       )}
-      <div className="mt-2 text-xs text-blue-700 dark:text-blue-300 font-semibold">{tip}</div>
     </div>
   );
 }
@@ -73,159 +60,134 @@ function Tasks() {
   const [showModal, setShowModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
   const [formData, setFormData] = useState({
-    title: '',
-    description: '',
-    status: 'pending' as const,
-    due_date: '',
-    project_id: '',
-    assigned_to: ''
+    title: '', description: '', status: 'pending' as Task['status'],
+    due_date: '', project_id: '', assigned_to: '',
   });
   const queryClient = useQueryClient();
   const { user, userData } = useAuthStore();
-  const currentRole = normalizeRole(userData?.role, user?.email);
+  const canManageTasks = hasPermission(userData?.role, userData?.email, 'task:manage');
 
-  const { data: tasks = [], isLoading: tasksLoading } = useQuery(['tasks', user?.uid], async () => {
+  const invalidate = () => queryClient.invalidateQueries('tasks');
+
+  const { data: tasks = [], isLoading: tasksLoading } = useQuery(['tasks', user?.uid, canManageTasks], async () => {
     if (!user?.uid) return [];
     const tasksRef = collection(db, 'tasks');
-    const [createdSnap, assignedSnap] = await Promise.all([
-      getDocs(query(tasksRef, where('created_by', '==', user.uid))),
-      getDocs(query(tasksRef, where('assigned_to', '==', user.uid))),
+    if (canManageTasks) {
+      const snap = await getDocs(tasksRef);
+      return snap.docs.map(d => ({ id: d.id, ...d.data() })) as Task[];
+    }
+    const snap = await getDocs(query(tasksRef, where('assigned_to', '==', user.uid)));
+    return snap.docs.map(d => ({ id: d.id, ...d.data() })) as Task[];
+  });
+
+  const { data: projects = [] } = useQuery(['projects', canManageTasks], async () => {
+    const projectsRef = collection(db, 'projects');
+    if (canManageTasks) {
+      const snap = await getDocs(projectsRef);
+      return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    }
+    const [createdSnap, teamSnap] = await Promise.all([
+      getDocs(query(projectsRef, where('created_by', '==', user?.uid))),
+      getDocs(query(projectsRef, where('team', 'array-contains', user?.uid))),
     ]);
     const byId = new Map<string, any>();
-    for (const d of [...createdSnap.docs, ...assignedSnap.docs]) {
-      byId.set(d.id, { id: d.id, ...d.data() });
-    }
+    for (const d of [...createdSnap.docs, ...teamSnap.docs]) byId.set(d.id, { id: d.id, ...d.data() });
     return Array.from(byId.values());
   });
 
-  const { data: projects = [] } = useQuery('projects', async () => {
-    const projectsRef = collection(db, 'projects');
-    const snapshot = await getDocs(projectsRef);
-    return snapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    }));
-  });
-
   const { data: users = [] } = useQuery('users', async () => {
-    const usersRef = collection(db, 'users');
-    const snapshot = await getDocs(usersRef);
-    return snapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    }));
+    const snap = await getDocs(collection(db, 'users'));
+    return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  }, { enabled: canManageTasks });
+
+  const createTask = useMutation(async (taskData: typeof formData) => {
+    await addDoc(collection(db, 'tasks'), {
+      ...taskData,
+      status: 'pending',
+      comments: [],
+      created_by: user?.uid,
+      created_at: serverTimestamp(),
+    });
+  }, {
+    onSuccess: () => { invalidate(); setShowModal(false); toast.success('Task created successfully'); },
+    onError: (err: any) => toast.error(`Failed to create task: ${err.message}`),
   });
 
-  const createTask = useMutation(
-    async (taskData: typeof formData) => {
-      const tasksRef = collection(db, 'tasks');
-      await addDoc(tasksRef, {
-        ...taskData,
-        created_by: user?.uid,
-        created_at: serverTimestamp()
+  const updateTask = useMutation(async ({ id, data }: { id: string; data: Partial<Task> }) => {
+    await updateDoc(doc(db, 'tasks', id), data);
+  }, {
+    onSuccess: () => { invalidate(); setShowModal(false); toast.success('Task updated successfully'); },
+    onError: (err: any) => toast.error(`Failed to update task: ${err.message}`),
+  });
+
+  const deleteTask = useMutation(async (taskId: string) => {
+    await deleteDoc(doc(db, 'tasks', taskId));
+  }, {
+    onSuccess: () => { invalidate(); setShowDeleteConfirm(null); toast.success('Task deleted successfully'); },
+    onError: (err: any) => toast.error(`Failed to delete task: ${err.message}`),
+  });
+
+  const updateOwnStatus = async (taskId: string, status: 'pending' | 'in_progress' | 'completed') => {
+    try {
+      await updateDoc(doc(db, 'tasks', taskId), { status, updatedAt: serverTimestamp() });
+      invalidate();
+      toast.success(`Status changed to ${status.replace('_', ' ')}`);
+    } catch (err: any) {
+      toast.error(`Failed to update status: ${err.message}`);
+    }
+  };
+
+  const addComment = async (task: Task) => {
+    const text = (commentDrafts[task.id] || '').trim();
+    if (!text || !user?.uid) return;
+    const comment: TaskComment = {
+      uid: user.uid,
+      name: userData?.fullName || user.email || 'Employee',
+      text,
+      createdAt: serverTimestamp(),
+    };
+    try {
+      await updateDoc(doc(db, 'tasks', task.id), {
+        comments: [...(task.comments || []), comment],
+        updatedAt: serverTimestamp(),
       });
-    },
-    {
-      onSuccess: () => {
-        queryClient.invalidateQueries('tasks');
-        setShowModal(false);
-        toast.success('Task created successfully');
-      },
-      onError: () => {
-        toast.error('Failed to create task');
-      }
+      setCommentDrafts(prev => ({ ...prev, [task.id]: '' }));
+      invalidate();
+      toast.success('Comment added');
+    } catch (err: any) {
+      toast.error(`Failed to add comment: ${err.message}`);
     }
-  );
-
-  const updateTask = useMutation(
-    async ({ id, data }: { id: string; data: Partial<Task> }) => {
-      const taskRef = doc(db, 'tasks', id);
-      await updateDoc(taskRef, data);
-    },
-    {
-      onSuccess: () => {
-        queryClient.invalidateQueries('tasks');
-        setShowModal(false);
-        toast.success('Task updated successfully');
-      },
-      onError: () => {
-        toast.error('Failed to update task');
-      }
-    }
-  );
-
-  const deleteTask = useMutation(
-    async (taskId: string) => {
-      const taskRef = doc(db, 'tasks', taskId);
-      await deleteDoc(taskRef);
-    },
-    {
-      onSuccess: () => {
-        queryClient.invalidateQueries('tasks');
-        setShowDeleteConfirm(null);
-        toast.success('Task deleted successfully');
-      },
-      onError: () => {
-        toast.error('Failed to delete task');
-      }
-    }
-  );
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (editingTask) {
-      updateTask.mutate({
-        id: editingTask.id,
-        data: formData
-      });
-    } else {
-      createTask.mutate(formData);
-    }
-  };
-
-  const handleDelete = (taskId: string) => {
-    setShowDeleteConfirm(taskId);
-  };
-
-  const confirmDelete = () => {
-    if (showDeleteConfirm) {
-      deleteTask.mutate(showDeleteConfirm);
-    }
+    if (!canManageTasks) return;
+    if (editingTask) updateTask.mutate({ id: editingTask.id, data: formData });
+    else createTask.mutate(formData);
   };
 
   const getStatusColor = (status: string) => {
     switch (status) {
-      case 'completed':
-        return 'bg-green-100 text-green-800';
-      case 'in_progress':
-        return 'bg-blue-100 text-blue-800';
-      case 'overdue':
-        return 'bg-red-100 text-red-800';
-      default:
-        return 'bg-yellow-100 text-yellow-800';
+      case 'completed': return 'bg-green-100 text-green-800';
+      case 'in_progress': return 'bg-blue-100 text-blue-800';
+      case 'overdue': return 'bg-red-100 text-red-800';
+      default: return 'bg-yellow-100 text-yellow-800';
     }
   };
 
   const getStatusIcon = (status: string) => {
     switch (status) {
-      case 'completed':
-        return <CheckCircle className="w-4 h-4" />;
-      case 'in_progress':
-        return <Clock className="w-4 h-4" />;
-      case 'overdue':
-        return <AlertTriangle className="w-4 h-4" />;
-      default:
-        return <Clock className="w-4 h-4" />;
+      case 'completed': return <CheckCircle className="w-4 h-4" />;
+      case 'in_progress': return <Clock className="w-4 h-4" />;
+      case 'overdue': return <AlertTriangle className="w-4 h-4" />;
+      default: return <Clock className="w-4 h-4" />;
     }
   };
 
   if (tasksLoading) {
-    return (
-      <div className="flex items-center justify-center h-full">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-      </div>
-    );
+    return <div className="flex items-center justify-center h-full"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div></div>;
   }
 
   return (
@@ -235,233 +197,194 @@ function Tasks() {
         <div>
           <h1 className="text-2xl font-semibold text-gray-900 dark:text-white">Tasks</h1>
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            Manage your tasks and assignments
+            {canManageTasks ? 'Manage all tasks and assignments' : 'Update your assigned tasks and collaborate via comments'}
           </p>
         </div>
-        <button
-          onClick={() => {
-            setEditingTask(null);
-            setFormData({
-              title: '',
-              description: '',
-              status: 'pending',
-              due_date: '',
-              project_id: '',
-              assigned_to: ''
-            });
-            setShowModal(true);
-          }}
-          className="px-4 py-2 bg-blue-600 text-white rounded-lg flex items-center hover:bg-blue-700"
-        >
-          <PlusCircle className="w-5 h-5 mr-2" />
-          New Task
-        </button>
+        {canManageTasks && (
+          <button
+            onClick={() => {
+              setEditingTask(null);
+              setFormData({ title: '', description: '', status: 'pending', due_date: '', project_id: '', assigned_to: '' });
+              setShowModal(true);
+            }}
+            className="px-4 py-2 bg-blue-600 text-white rounded-lg flex items-center hover:bg-blue-700"
+          >
+            <PlusCircle className="w-5 h-5 mr-2" /> New Task
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {tasks.map((task: Task) => (
-          <div key={task.id} className="bg-white dark:bg-gray-800 rounded-lg shadow-md">
-            <div className="p-6">
-              <div className="flex justify-between items-start">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white">{task.title}</h2>
-                <span className={`px-2 py-1 rounded-full text-xs font-medium flex items-center ${getStatusColor(task.status)}`}>
-                  {getStatusIcon(task.status)}
-                  <span className="ml-1">{task.status.toUpperCase()}</span>
-                </span>
-              </div>
-              <p className="mt-2 text-sm text-gray-600 dark:text-gray-300 line-clamp-2">{task.description}</p>
-              
-              <div className="mt-4 space-y-2">
-                <div className="flex items-center text-sm text-gray-500 dark:text-gray-400">
-                  <Calendar className="w-4 h-4 mr-2" />
-                  Due: {new Date(task.due_date).toLocaleDateString()}
+        {tasks.map((task: Task) => {
+          const isAssignedToMe = task.assigned_to === user?.uid;
+          return (
+            <div key={task.id} className="bg-white dark:bg-gray-800 rounded-lg shadow-md flex flex-col">
+              <div className="p-6 flex-1">
+                <div className="flex justify-between items-start gap-2">
+                  <h2 className="text-lg font-semibold text-gray-900 dark:text-white">{task.title}</h2>
+                  <span className={`px-2 py-1 rounded-full text-xs font-medium flex items-center shrink-0 ${getStatusColor(task.status)}`}>
+                    {getStatusIcon(task.status)}<span className="ml-1">{task.status.toUpperCase()}</span>
+                  </span>
                 </div>
-                <div className="flex items-center text-sm text-gray-500 dark:text-gray-400">
-                  <Users className="w-4 h-4 mr-2" />
-                  Assigned to: {users.find(u => u.id === task.assigned_to)?.fullName || 'Unassigned'}
+                <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">{task.description}</p>
+                <div className="mt-4 space-y-2">
+                  <div className="flex items-center text-sm text-gray-500 dark:text-gray-400">
+                    <Calendar className="w-4 h-4 mr-2" />
+                    Due: {task.due_date ? new Date(task.due_date).toLocaleDateString() : 'Not set'}
+                  </div>
+                  <div className="flex items-center text-sm text-gray-500 dark:text-gray-400">
+                    <Users className="w-4 h-4 mr-2" />
+                    Assigned to: {users.find(u => u.id === task.assigned_to)?.fullName || (isAssignedToMe ? 'You' : 'Team member')}
+                  </div>
                 </div>
-              </div>
 
-              <div className="mt-4 flex justify-end space-x-2">
-                <button
-                  onClick={() => {
-                    setEditingTask(task);
-                    setFormData({
-                      title: task.title,
-                      description: task.description,
-                      status: task.status,
-                      due_date: task.due_date,
-                      project_id: task.project_id,
-                      assigned_to: task.assigned_to
-                    });
-                    setShowModal(true);
-                  }}
-                  className="p-2 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/50 rounded-full"
-                >
-                  <Edit2 className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => handleDelete(task.id)}
-                  className="p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/50 rounded-full"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                {/* Employee-owned status update */}
+                {!canManageTasks && isAssignedToMe && (
+                  <div className="mt-4">
+                    <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">Update status</label>
+                    <select
+                      aria-label={`Status for ${task.title}`}
+                      value={task.status === 'overdue' ? 'pending' : task.status}
+                      onChange={e => updateOwnStatus(task.id, e.target.value as 'pending' | 'in_progress' | 'completed')}
+                      className="w-full rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-sm px-2 py-1.5"
+                    >
+                      <option value="pending">Pending</option>
+                      <option value="in_progress">In Progress</option>
+                      <option value="completed">Completed</option>
+                    </select>
+                  </div>
+                )}
+
+                {/* Comments */}
+                <div className="mt-4 border-t border-gray-200 dark:border-gray-700 pt-3">
+                  <div className="flex items-center gap-1 text-xs font-semibold text-gray-600 dark:text-gray-300 mb-2">
+                    <MessageSquare className="w-3.5 h-3.5" /> Comments ({task.comments?.length || 0})
+                  </div>
+                  {(task.comments || []).length > 0 && (
+                    <ul className="space-y-2 mb-2 max-h-40 overflow-y-auto">
+                      {task.comments!.map((c, i) => (
+                        <li key={i} className="text-xs bg-gray-50 dark:bg-gray-700 rounded p-2">
+                          <span className="font-semibold">{c.name}</span>: {c.text}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="Add a comment..."
+                      value={commentDrafts[task.id] || ''}
+                      onChange={e => setCommentDrafts(prev => ({ ...prev, [task.id]: e.target.value }))}
+                      onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addComment(task); } }}
+                      className="flex-1 text-xs border border-gray-300 dark:border-gray-600 rounded px-2 py-1.5 bg-white dark:bg-gray-700"
+                    />
+                    <button onClick={() => addComment(task)} className="text-xs px-3 py-1.5 bg-blue-600 text-white rounded hover:bg-blue-700">
+                      Post
+                    </button>
+                  </div>
+                </div>
+
+                {canManageTasks && (
+                  <div className="mt-4 flex justify-end space-x-2">
+                    <button
+                      onClick={() => {
+                        setEditingTask(task);
+                        setFormData({
+                          title: task.title, description: task.description, status: task.status,
+                          due_date: task.due_date, project_id: task.project_id, assigned_to: task.assigned_to,
+                        });
+                        setShowModal(true);
+                      }}
+                      className="p-2 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/50 rounded-full"
+                    ><Edit2 className="w-4 h-4" /></button>
+                    <button
+                      onClick={() => handleDelete(task.id)}
+                      className="p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/50 rounded-full"
+                    ><Trash2 className="w-4 h-4" /></button>
+                  </div>
+                )}
               </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
+        {tasks.length === 0 && <div className="col-span-full text-center text-gray-500 py-10">No tasks assigned.</div>}
       </div>
 
-      {/* Delete Confirmation Modal */}
       {showDeleteConfirm && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
           <div className="bg-white dark:bg-gray-800 rounded-lg max-w-md w-full p-6">
-            <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
-              Delete Task
-            </h3>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-              Are you sure you want to delete this task? This action cannot be undone.
-            </p>
+            <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">Delete Task</h3>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">Are you sure you want to delete this task?</p>
             <div className="flex justify-end space-x-3">
-              <button
-                onClick={() => setShowDeleteConfirm(null)}
-                className="px-4 py-2 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 rounded-md"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={confirmDelete}
-                className="px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700"
-              >
-                Delete
-              </button>
+              <button onClick={() => setShowDeleteConfirm(null)} className="px-4 py-2 text-gray-700 dark:text-gray-300 rounded-md">Cancel</button>
+              <button onClick={() => deleteTask.mutate(showDeleteConfirm)} className="px-4 py-2 bg-red-600 text-white rounded-md">Delete</button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Create/Edit Modal */}
-      {showModal && (
+      {showModal && canManageTasks && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white dark:bg-gray-800 rounded-lg max-w-2xl w-full">
+          <div className="bg-white dark:bg-gray-800 rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto">
             <form onSubmit={handleSubmit} className="p-6">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-4">
                 {editingTask ? 'Edit Task' : 'Create New Task'}
               </h2>
-              
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Task Title
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.title}
-                    onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                  />
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Task Title</label>
+                  <input type="text" required value={formData.title}
+                    onChange={e => setFormData({ ...formData, title: e.target.value })}
+                    className="mt-1 block w-full rounded-md border-gray-300 dark:bg-gray-700 dark:text-white" />
                 </div>
-
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Description
-                  </label>
-                  <textarea
-                    required
-                    value={formData.description}
-                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                    rows={3}
-                  />
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Description</label>
+                  <textarea required rows={3} value={formData.description}
+                    onChange={e => setFormData({ ...formData, description: e.target.value })}
+                    className="mt-1 block w-full rounded-md border-gray-300 dark:bg-gray-700 dark:text-white" />
                 </div>
-
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Status
-                  </label>
-                  <select
-                    value={formData.status}
-                    onChange={(e) => setFormData({ ...formData, status: e.target.value as Task['status'] })}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                  >
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Status</label>
+                  <select value={formData.status}
+                    onChange={e => setFormData({ ...formData, status: e.target.value as Task['status'] })}
+                    className="mt-1 block w-full rounded-md border-gray-300 dark:bg-gray-700 dark:text-white">
                     <option value="pending">Pending</option>
                     <option value="in_progress">In Progress</option>
                     <option value="completed">Completed</option>
                     <option value="overdue">Overdue</option>
                   </select>
                 </div>
-
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Due Date
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={formData.due_date}
-                    onChange={(e) => setFormData({ ...formData, due_date: e.target.value })}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                  />
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Due Date</label>
+                  <input type="date" required value={formData.due_date}
+                    onChange={e => setFormData({ ...formData, due_date: e.target.value })}
+                    className="mt-1 block w-full rounded-md border-gray-300 dark:bg-gray-700 dark:text-white" />
                 </div>
-
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Project
-                  </label>
-                  <select
-                    required
-                    value={formData.project_id}
-                    onChange={(e) => setFormData({ ...formData, project_id: e.target.value })}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                  >
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Project</label>
+                  <select required value={formData.project_id}
+                    onChange={e => setFormData({ ...formData, project_id: e.target.value })}
+                    className="mt-1 block w-full rounded-md border-gray-300 dark:bg-gray-700 dark:text-white">
                     <option value="">Select Project</option>
-                    {projects.map((project: any) => (
-                      <option key={project.id} value={project.id}>
-                        {project.name}
-                      </option>
+                    {projects.map((project: any) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Assign To</label>
+                  <select required value={formData.assigned_to}
+                    onChange={e => setFormData({ ...formData, assigned_to: e.target.value })}
+                    className="mt-1 block w-full rounded-md border-gray-300 dark:bg-gray-700 dark:text-white">
+                    <option value="">Select Team Member</option>
+                    {users.map((u: any) => (
+                      <option key={u.id} value={u.id}>{u.fullName || u.email} ({u.role || 'employee'})</option>
                     ))}
                   </select>
                 </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Assign To
-                  </label>
-                  <select
-                    required
-                    value={formData.assigned_to}
-                    onChange={(e) => setFormData({ ...formData, assigned_to: e.target.value })}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus: border-blue-500 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                  >
-                    <option value="">Select Team Member</option>
-                    {users
-                      .filter((u: any) =>
-                        currentRole === 'employee'
-                          ? normalizeRole(u.role, u.email) === 'employee'
-                          : true
-                      )
-                      .map((u: any) => (
-                        <option key={u.id} value={u.id}>
-                          {u.fullName || u.email} ({u.role || 'employee'})
-                        </option>
-                      ))}
-                  </select>
-                </div>
               </div>
-
               <div className="mt-6 flex justify-end space-x-3">
-                <button
-                  type="button"
-                  onClick={() => setShowModal(false)}
-                  className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700"
-                >
+                <button type="button" onClick={() => setShowModal(false)}
+                  className="px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md">Cancel</button>
+                <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-md">
                   {editingTask ? 'Update Task' : 'Create Task'}
                 </button>
               </div>

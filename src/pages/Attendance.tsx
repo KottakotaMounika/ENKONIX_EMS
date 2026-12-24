@@ -125,7 +125,7 @@ function AIAttendancePanel({ workLogs, summaries, employee }: { workLogs: WorkLo
 export default function SearchAttendanceDashboard() {
   const { user, userData } = useAuthStore();
   const role = normalizeRole(userData?.role, user?.email);
-  const canViewAll = role === "super_admin" || role === "admin" || role === "hr" || role === "manager";
+  const canViewAll = role === "admin";
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [selected, setSelected] = useState<Employee | null>(null);
   const [selectedDate, setSelectedDate] = useState("");

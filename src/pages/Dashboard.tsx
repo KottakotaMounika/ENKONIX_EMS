@@ -53,7 +53,7 @@ const getMonthDays = (year: any, month: any): string[] => {
   }
   return days;
 };
-const isAdmin = (profile: any) => profile?.role === "admin";
+const isAdmin = (profile: any) => normalizeRole(profile?.role, profile?.email) === "admin";
 // Default holiday data for India - no external API calls
 const fetchHolidays = async (year: number, month: number) => {
   // Use local holiday data only - no external API calls
@@ -516,7 +516,7 @@ function HolidayCalendar({
 const AdminAttendanceCalendar = () => {
   const { user, userData } = useAuthStore();
   const currentRole = normalizeRole(userData?.role, user?.email);
-  const isAdminOrManager = ['super_admin', 'admin', 'hr', 'manager'].includes(currentRole);
+  const isAdminOrManager = currentRole === 'admin';
   const currentUserEmail = userData?.email || '';
   const [events, setEvents] = useState<any[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<any>(null);

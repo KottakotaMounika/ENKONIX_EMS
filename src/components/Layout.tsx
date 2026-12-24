@@ -39,6 +39,7 @@ import { canAccessRoute, normalizeRole } from "../lib/rbac";
 function Layout() {
   const { signOut, user, userData } = useAuthStore();
   const currentRole = normalizeRole(userData?.role, user?.email);
+  const isAdmin = currentRole === 'admin';
   const location = useLocation();
   const { theme, setTheme } = useThemeStore();
 
@@ -112,6 +113,10 @@ function Layout() {
   // Fetch notification counts for leave and complaints
   useEffect(() => {
     async function fetchDashboardNotifications() {
+      if (!isAdmin) {
+        setDashboardNotifications({ leave: 0, complaints: 0, leaveList: [], complaintList: [] });
+        return;
+      }
       try {
         // Fetch unviewed leave requests
         const leaveSnap = await getDocs(collection(db, "leaveManage"));
@@ -152,7 +157,7 @@ function Layout() {
     // Refresh notifications every 30 seconds
     const interval = setInterval(fetchDashboardNotifications, 30000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     if (!user?.uid) return;
@@ -411,6 +416,15 @@ function Layout() {
             { path: "/bug-report", icon: FileWarning, label: "Submit Complaint" },
             { path: "/voting", icon: BarChart2, label: "Voting" },
             { path: "/ai-dashboard", icon: Brain, label: "AI Analytics" },
+            { path: "/onboarding", icon: CheckSquare, label: "Onboarding" },
+            { path: "/my-onboarding", icon: CheckSquare, label: "My Onboarding" },
+            { path: "/offboarding", icon: Users, label: "Offboarding" },
+            { path: "/performance", icon: BarChart2, label: "Performance" },
+            { path: "/my-performance", icon: BarChart2, label: "My Performance" },
+            { path: "/training", icon: Book, label: "Training (LMS)" },
+            { path: "/my-training", icon: Book, label: "My Training" },
+            { path: "/recruitment", icon: Briefcase, label: "Recruitment" },
+            { path: "/audit-logs", icon: FileWarning, label: "Audit Logs" },
             { path: "/settings", icon: Settings, label: "Settings" },
           ]
             .filter(({ path }) => canAccessRoute(userData?.role, user?.email, path))

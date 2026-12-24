@@ -9,6 +9,10 @@
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
     "test:unit": "node --test tests/unit/*.test.ts",
+    "test:rules": "node --test tests/security/firestore-rules.test.mjs",
+    "test:e2e": "playwright test",
+    "migrate:roles": "node scripts/migrate-roles.mjs",
+    "migrate:roles:apply": "node scripts/migrate-roles.mjs --apply",
     "seed:emulator": "node scripts/seed-emulator.mjs"
   },
   "dependencies": {

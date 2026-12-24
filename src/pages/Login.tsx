@@ -24,7 +24,7 @@ function Login() {
     setIsLoading(true);
 
     try {
-      // Authenticate with Firebase (supports Admin, HR, Manager, and Employee accounts)
+      // Authenticate with Firebase (two roles: Admin and Employee)
       try {
         await signIn(email, password);
       } catch (authError: any) {

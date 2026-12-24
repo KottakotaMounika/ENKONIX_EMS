@@ -13,6 +13,7 @@ import {
 } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { useAuthStore } from "../store/authStore";
+import { hasPermission } from "../lib/rbac";
 import {
   PlusCircle,
   Edit2,
@@ -94,7 +95,8 @@ function Projects() {
     team: [] as string[],
   });
   const queryClient = useQueryClient();
-  const { user } = useAuthStore();
+  const { user, userData } = useAuthStore();
+  const canManageProjects = hasPermission(userData?.role, userData?.email, 'project:manage');
 
   const { data: projects = [], isLoading } = useQuery(["projects", user?.uid], async () => {
     if (!user?.uid) return [];
@@ -117,7 +119,7 @@ function Projects() {
       id: doc.id,
       ...doc.data(),
     }));
-  });
+  }, { enabled: canManageProjects });
 
   const createProject = useMutation(
     async (projectData: typeof formData) => {
@@ -176,6 +178,7 @@ function Projects() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageProjects) return;
     if (editingProject) {
       updateProject.mutate({
         id: editingProject.id,
@@ -187,6 +190,7 @@ function Projects() {
   };
 
   const handleDelete = (projectId: string) => {
+    if (!canManageProjects) return;
     setShowDeleteConfirm(projectId);
   };
 
@@ -229,23 +233,25 @@ function Projects() {
             Manage your projects and team assignments
           </p>
         </div>
-        <button
-          onClick={() => {
-            setEditingProject(null);
-            setFormData({
-              name: "",
-              description: "",
-              status: "active",
-              deadline: "",
-              team: [],
-            });
-            setShowModal(true);
-          }}
-          className="px-4 py-2 bg-blue-600 text-white rounded-lg flex items-center hover:bg-blue-700"
-        >
-          <PlusCircle className="w-5 h-5 mr-2" />
-          New Project
-        </button>
+        {canManageProjects && (
+          <button
+            onClick={() => {
+              setEditingProject(null);
+              setFormData({
+                name: "",
+                description: "",
+                status: "active",
+                deadline: "",
+                team: [],
+              });
+              setShowModal(true);
+            }}
+            className="px-4 py-2 bg-blue-600 text-white rounded-lg flex items-center hover:bg-blue-700"
+          >
+            <PlusCircle className="w-5 h-5 mr-2" />
+            New Project
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -282,30 +288,32 @@ function Projects() {
                 </div>
               </div>
 
-              <div className="mt-4 flex justify-end space-x-2">
-                <button
-                  onClick={() => {
-                    setEditingProject(project);
-                    setFormData({
-                      name: project.name,
-                      description: project.description,
-                      status: project.status,
-                      deadline: project.deadline,
-                      team: project.team,
-                    });
-                    setShowModal(true);
-                  }}
-                  className="p-2 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/50 rounded-full"
-                >
-                  <Edit2 className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => handleDelete(project.id)}
-                  className="p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/50 rounded-full"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
+              {canManageProjects && (
+                <div className="mt-4 flex justify-end space-x-2">
+                  <button
+                    onClick={() => {
+                      setEditingProject(project);
+                      setFormData({
+                        name: project.name,
+                        description: project.description,
+                        status: project.status,
+                        deadline: project.deadline,
+                        team: project.team,
+                      });
+                      setShowModal(true);
+                    }}
+                    className="p-2 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/50 rounded-full"
+                  >
+                    <Edit2 className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => handleDelete(project.id)}
+                    className="p-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/50 rounded-full"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         ))}

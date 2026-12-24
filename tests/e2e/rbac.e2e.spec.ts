@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 const AUTH_EMU = 'http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1';
-const FS_EMU = 'http://127.0.0.1:8080/v1/projects/enkonix-6dd6c/databases/(default)/documents';
+const FS_EMU = 'http://127.0.0.1:8082/v1/projects/enkonix-6dd6c/databases/(default)/documents';
 
 async function ensureEmulatorUser(email: string, password: string, role: string, name: string) {
   // Sign up (ignore if already exists)
@@ -25,26 +25,53 @@ async function ensureEmulatorUser(email: string, password: string, role: string,
   }
 
   if (localId) {
-    // Seed users/{uid} in Firestore Emulator
-    await fetch(`${FS_EMU}/users/${localId}`, {
+    // Seed users/{uid} in Firestore Emulator using emulator admin header
+    const userRes = await fetch(`${FS_EMU}/users/${localId}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer owner',
+      },
       body: JSON.stringify({
         fields: {
           uid: { stringValue: localId },
           email: { stringValue: email },
           role: { stringValue: role },
           fullName: { stringValue: name },
+          status: { stringValue: 'active' },
         },
       }),
     });
+    if (!userRes.ok) {
+      throw new Error(`Failed to seed users/${localId}: ${userRes.status} ${await userRes.text()}`);
+    }
+    // Seed chatDirectory/{uid} so Private Chat contact list shows the user
+    const dirRes = await fetch(`${FS_EMU}/chatDirectory/${localId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer owner',
+      },
+      body: JSON.stringify({
+        fields: {
+          uid: { stringValue: localId },
+          email: { stringValue: email },
+          name: { stringValue: name },
+          online: { booleanValue: true },
+        },
+      }),
+    });
+    if (!dirRes.ok) {
+      throw new Error(`Failed to seed chatDirectory/${localId}: ${dirRes.status} ${await dirRes.text()}`);
+    }
   }
 }
 
 test.describe('RBAC Role Scopes (Live Server)', () => {
   test.beforeAll(async () => {
     await ensureEmulatorUser('emp.rbac@enkonix.com', 'password123', 'employee', 'RBAC Employee');
-    await ensureEmulatorUser('mgr.rbac@enkonix.com', 'password123', 'manager', 'RBAC Manager');
+    await ensureEmulatorUser('hr@enkonix.in', 'password123', 'admin', 'HR Admin');
+    await ensureEmulatorUser('peer.rbac@enkonix.com', 'password123', 'employee', 'Peer Employee');
   });
 
   test('Employee can log in and only sees & accesses employee-scoped routes', async ({ page }) => {
@@ -82,47 +109,53 @@ test.describe('RBAC Role Scopes (Live Server)', () => {
     await page.fill('textarea[placeholder="Describe the bug in detail..."]', 'AC not cooling');
     await page.click('button:has-text("Submit")');
 
-    // Admin/HR-only links are NOT visible in sidebar
-    for (const forbidden of ['User Management', 'Salary Form', 'GeneratePayslip', 'Manage Employees', 'Office IPs', 'Settings']) {
+    // Admin-only links are NOT visible in sidebar
+    for (const forbidden of ['User Management', 'Leave Approvals', 'Salary Form', 'GeneratePayslip', 'Manage Employees', 'Office IPs', 'Settings']) {
       await expect(page.locator(`nav >> text=${forbidden}`)).toHaveCount(0);
     }
 
     // Direct navigation to restricted routes redirects back to /
-    for (const restrictedPath of ['/SalaryForm', '/GeneratePayslip', '/ManageEmployes', '/OfficeIPConfig', '/settings']) {
+    for (const restrictedPath of ['/LeaveApprovalPage', '/SalaryForm', '/GeneratePayslip', '/ManageEmployes', '/OfficeIPConfig', '/settings']) {
       await page.goto(restrictedPath);
       await expect(page).toHaveURL(/\/$/, { timeout: 5000 });
     }
   });
 
-  test('Manager sees Leave Approvals but is blocked from SalaryForm and Settings', async ({ page }) => {
+  test('Legacy manager role is consolidated into employee (no Leave Approvals, SalaryForm, or Settings)', async ({ page }) => {
+    await ensureEmulatorUser('legacy.mgr.rbac@enkonix.com', 'password123', 'manager', 'Legacy Manager');
     await page.goto('/login');
-    await page.fill('input[type="email"]', 'mgr.rbac@enkonix.com');
+    await page.fill('input[type="email"]', 'legacy.mgr.rbac@enkonix.com');
     await page.fill('input[type="password"]', 'password123');
     await page.click('button[type="submit"]');
     await expect(page).toHaveURL(/\/$/, { timeout: 10000 });
 
-    await expect(page.locator('nav >> text=Leave Approvals')).toBeVisible();
-    await expect(page.locator('nav >> text=My Payslip')).toBeVisible();
+    await expect(page.locator('nav >> text=Leave Approvals')).toHaveCount(0);
     await expect(page.locator('nav >> text=Salary Form')).toHaveCount(0);
     await expect(page.locator('nav >> text=Settings')).toHaveCount(0);
+    await expect(page.locator('nav >> text=My Payslip')).toBeVisible();
 
-    await page.goto('/SalaryForm');
-    await expect(page).toHaveURL(/\/$/, { timeout: 5000 });
+    for (const restrictedPath of ['/LeaveApprovalPage', '/SalaryForm', '/settings']) {
+      await page.goto(restrictedPath);
+      await expect(page).toHaveURL(/\/$/, { timeout: 5000 });
+    }
   });
 
-  test('Admin (hr@enkonix.in) can access admin routes like SalaryForm', async ({ page }) => {
+  test('Admin (hr@enkonix.in) sees and can access Leave Approvals, SalaryForm, Office IPs, and Settings', async ({ page }) => {
     await page.goto('/login');
     await page.fill('input[type="email"]', 'hr@enkonix.in');
     await page.fill('input[type="password"]', 'password123');
     await page.click('button[type="submit"]');
     await expect(page).toHaveURL(/\/$/, { timeout: 10000 });
 
+    await expect(page.locator('nav >> text=Leave Approvals')).toBeVisible();
     await expect(page.locator('nav >> text=Salary Form')).toBeVisible();
     await expect(page.locator('nav >> text=Office IPs')).toBeVisible();
     await expect(page.locator('nav >> text=Settings')).toBeVisible();
 
-    await page.goto('/SalaryForm');
-    await expect(page).toHaveURL(/.*SalaryForm/, { timeout: 5000 });
+    for (const allowedPath of ['/LeaveApprovalPage', '/SalaryForm', '/settings']) {
+      await page.goto(allowedPath);
+      await expect(page).toHaveURL(new RegExp(allowedPath), { timeout: 5000 });
+    }
   });
 
   test('Employee can message in Global Chat, Private Chats, and create Group Chats', async ({ page }) => {
@@ -141,8 +174,8 @@ test.describe('RBAC Role Scopes (Live Server)', () => {
     await page.click('button:has-text("Send")');
     await expect(page.locator(`text=${globalMsg}`)).toBeVisible({ timeout: 10000 });
 
-    // 2. Private Chat with RBAC Manager
-    await page.click('button:has-text("RBAC Manager")');
+    // 2. Private Chat with Peer Employee
+    await page.click('button:has-text("Peer Employee")');
     const privateMsg = `Hello Private ${Date.now()}`;
     await page.fill('input[placeholder="Type a message..."]', privateMsg);
     await page.click('button:has-text("Send")');

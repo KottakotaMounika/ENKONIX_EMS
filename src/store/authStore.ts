@@ -1,21 +1,21 @@
 import { create } from 'zustand';
-import { 
+import {
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
   onAuthStateChanged,
-  User
+  User,
 } from 'firebase/auth';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
-import { doc, getDoc, collection, query, where, getDocs } from 'firebase/firestore';
-import toast from 'react-hot-toast';
-import { getPermissionsForRole, normalizeRole } from '../lib/rbac';
+import { getPermissionsForRole, normalizeRole, CanonicalRole } from '../lib/rbac';
 
-interface UserData {
+export interface UserData {
   uid: string;
   email: string | null;
-  role: string;
+  role: CanonicalRole;
   fullName: string;
   department?: string;
+  status?: string;
   permissions: string[];
 }
 
@@ -25,48 +25,45 @@ interface AuthState {
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
+  refreshUserData: () => Promise<void>;
   setUser: (user: User | null) => void;
   setUserData: (userData: UserData | null) => void;
 }
 
+const INACTIVE = new Set(['inactive', 'deactivated', 'terminated']);
+
 async function resolveUserData(user: User): Promise<UserData> {
   const email = user.email || '';
-  const usersRef = collection(db, 'users');
-  const userQuery = query(usersRef, where('email', '==', email));
-  const userSnapshot = await getDocs(userQuery);
+  const emailKey = email.toLowerCase();
 
-  if (!userSnapshot.empty) {
-    const raw = userSnapshot.docs[0].data() as Partial<UserData>;
+  // Primary source: role document keyed by Auth UID (never trust client-supplied roles).
+  const userSnap = await getDoc(doc(db, 'users', user.uid));
+  if (userSnap.exists()) {
+    const raw = userSnap.data();
     const role = normalizeRole(raw.role, email);
+    const status = String(raw.status || 'active');
     return {
       uid: user.uid,
       email,
       role,
       fullName: raw.fullName || email.split('@')[0] || 'User',
       department: raw.department || '',
+      status,
       permissions: getPermissionsForRole(role, email),
     };
   }
 
-  // Check employees collection by UID, email doc ID, or email field
+  // Legacy fallback: employee record keyed by UID or email, read-only doc lookups.
   let empData: Record<string, any> | null = null;
   const uidSnap = await getDoc(doc(db, 'employees', user.uid));
-  if (uidSnap.exists()) {
-    empData = uidSnap.data();
-  } else if (email) {
+  if (uidSnap.exists()) empData = uidSnap.data();
+  else if (email) {
     const emailSnap = await getDoc(doc(db, 'employees', email));
-    if (emailSnap.exists()) {
-      empData = emailSnap.data();
-    } else {
-      const empQuery = query(collection(db, 'employees'), where('email', '==', email));
-      const empQuerySnap = await getDocs(empQuery);
-      if (!empQuerySnap.empty) {
-        empData = empQuerySnap.docs[0].data();
-      }
-    }
+    if (emailSnap.exists()) empData = emailSnap.data();
   }
 
   if (empData) {
+    const status = String(empData.status || 'Active');
     const role = normalizeRole(empData.role || 'employee', email);
     return {
       uid: user.uid,
@@ -74,56 +71,92 @@ async function resolveUserData(user: User): Promise<UserData> {
       role,
       fullName: empData.name || 'Employee',
       department: empData.department || '',
+      status: INACTIVE.has(status.toLowerCase()) ? 'inactive' : 'active',
       permissions: getPermissionsForRole(role, email),
     };
   }
 
-  const fallbackRole = normalizeRole(null, email);
+  // New account with no profile yet: default to the least-privileged role.
   return {
     uid: user.uid,
     email,
-    role: fallbackRole,
-    fullName: email.split('@')[0] || 'User',
-    permissions: getPermissionsForRole(fallbackRole, email),
+    role: 'employee',
+    fullName: emailKey.split('@')[0] || 'User',
+    status: 'active',
+    permissions: getPermissionsForRole('employee', email),
   };
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+async function recordLogin(user: User) {
+  try {
+    await setDoc(doc(db, 'loginLogs', `${user.uid}_${Date.now()}`), {
+      userId: user.uid,
+      email: user.email || '',
+      timestamp: serverTimestamp(),
+      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+    });
+    await setDoc(doc(db, 'activeUsers', user.uid), {
+      uid: user.uid,
+      email: user.email || '',
+      lastLoginAt: serverTimestamp(),
+    }, { merge: true });
+  } catch {
+    // Telemetry must never block authentication.
+  }
+}
+
+export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   userData: null,
   loading: true,
   signIn: async (email: string, password: string) => {
     try {
-      const userCredential = await signInWithEmailAndPassword(auth, email, password);
-      set({ user: userCredential.user });
-      const userData = await resolveUserData(userCredential.user);
-      set({ userData });
-    } catch (error: any) {
+      const cred = await signInWithEmailAndPassword(auth, email, password);
+      const userData = await resolveUserData(cred.user);
+      if (INACTIVE.has(String(userData.status || '').toLowerCase())) {
+        await firebaseSignOut(auth);
+        throw new Error('This account has been deactivated. Contact your administrator.');
+      }
+      set({ user: cred.user, userData });
+      await recordLogin(cred.user);
+    } catch (error) {
       console.error('Sign in error:', error);
-      throw error; // Re-throw to let Login component handle the error
+      throw error;
     }
   },
   signOut: async () => {
     try {
       await firebaseSignOut(auth);
       set({ user: null, userData: null });
-      toast.success('Successfully signed out!');
     } catch (error: any) {
       console.error('Sign out error:', error);
-      toast.error(error.message || 'Failed to sign out');
       throw error;
     }
+  },
+  refreshUserData: async () => {
+    const user = get().user;
+    if (!user) return;
+    const userData = await resolveUserData(user);
+    set({ userData });
   },
   setUser: (user) => set({ user, loading: false }),
   setUserData: (userData) => set({ userData }),
 }));
 
-// Initialize auth state listener
 onAuthStateChanged(auth, async (user) => {
   const state = useAuthStore.getState();
   if (user) {
-    const userData = await resolveUserData(user);
-    state.setUserData(userData);
+    try {
+      const userData = await resolveUserData(user);
+      if (INACTIVE.has(String(userData.status || '').toLowerCase())) {
+        await firebaseSignOut(auth);
+        state.setUserData(null);
+      } else {
+        state.setUserData(userData);
+      }
+    } catch {
+      state.setUserData(null);
+    }
   } else {
     state.setUserData(null);
   }

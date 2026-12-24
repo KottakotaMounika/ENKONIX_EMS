@@ -1,0 +1,28 @@
+{
+  "timestamp": "2026-12-24T07:36:29.745Z",
+  "mode": "apply",
+  "usersProcessed": 3,
+  "admins": 1,
+  "changes": [
+    {
+      "collection": "chatDirectory",
+      "id": "XLDhKGZKGeAdYLIHBhbCjvLUYrbc",
+      "action": "create minimal directory doc"
+    },
+    {
+      "collection": "chatDirectory",
+      "id": "eowDpRvzbBLXkHdYUsfebTYzk9SR",
+      "action": "create minimal directory doc"
+    },
+    {
+      "collection": "chatDirectory",
+      "id": "jwtF9RCrKE8s3TvTRS4BtRcGbjng",
+      "action": "create minimal directory doc"
+    }
+  ],
+  "postRoles": [
+    "admin",
+    "employee"
+  ],
+  "validation": "PASS"
+}

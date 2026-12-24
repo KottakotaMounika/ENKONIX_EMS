@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { db } from '../lib/firebase';
 import { collection, addDoc, getDocs, doc, setDoc, getDoc, updateDoc, onSnapshot, deleteDoc, increment, Timestamp } from 'firebase/firestore';
 import { useAuthStore } from '../store/authStore';
+import { hasPermission } from '../lib/rbac';
 import { UserCircle2, PartyPopper, ArrowLeft, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
@@ -67,6 +68,7 @@ const VotingPage: React.FC = () => {
 
   // Admin: Create a new poll
   const handleCreatePoll = async () => {
+    if (!hasPermission(userData?.role, userData?.email, 'voting:manage')) return;
     setError('');
     if (!newQuestion.trim() || newOptions.some(opt => !opt.trim())) {
       setError('Please enter a question and at least two options.');
@@ -92,6 +94,7 @@ const VotingPage: React.FC = () => {
 
   // Admin: Delete a poll
   const handleDeletePoll = async (pollId: string) => {
+    if (!hasPermission(userData?.role, userData?.email, 'voting:manage')) return;
     if (!window.confirm('Are you sure you want to delete this poll?')) return;
     setSubmitting(true);
     try {
@@ -105,6 +108,7 @@ const VotingPage: React.FC = () => {
 
   // Admin: Delete all past polls
   const handleDeletePastPolls = async () => {
+    if (!hasPermission(userData?.role, userData?.email, 'voting:manage')) return;
     if (!window.confirm('Are you sure you want to delete all past polls? This cannot be undone.')) return;
     setDeletingPast(true);
     try {
@@ -233,11 +237,7 @@ const VotingPage: React.FC = () => {
     </div>
   );
 
-  const isHROrAdmin =
-    userData?.role === 'hr' ||
-    userData?.role === 'admin' ||
-    userData?.role === 'super_admin' ||
-    userData?.email?.toLowerCase() === 'hr@enkonix.in';
+  const isHROrAdmin = hasPermission(userData?.role, userData?.email, 'voting:manage');
 
   // UI for voting and results
   const renderPoll = (poll: Poll) => {
@@ -369,15 +369,17 @@ const VotingPage: React.FC = () => {
         )}
         </div>
       </div>
-      {/* Floating action button for mobile */}
-      <button
-        className="fixed bottom-6 right-6 z-50 sm:hidden bg-blue-600 hover:bg-blue-700 text-white rounded-full shadow-lg p-4 flex items-center justify-center transition-all focus:outline-none focus:ring-2 focus:ring-blue-400 animate-fade-in"
-        onClick={handleCreateVotingClick}
-        aria-label="Create Voting"
-      >
-        <svg className="w-7 h-7" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" /></svg>
-      </button>
-      {creating && renderCreatePoll()}
+      {/* Floating action button for mobile — admins only (BUG-002) */}
+      {isHROrAdmin && (
+        <button
+          className="fixed bottom-6 right-6 z-50 sm:hidden bg-blue-600 hover:bg-blue-700 text-white rounded-full shadow-lg p-4 flex items-center justify-center transition-all focus:outline-none focus:ring-2 focus:ring-blue-400 animate-fade-in"
+          onClick={handleCreateVotingClick}
+          aria-label="Create Voting"
+        >
+          <svg className="w-7 h-7" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" /></svg>
+        </button>
+      )}
+      {creating && isHROrAdmin && renderCreatePoll()}
       <h2 className="text-xl sm:text-2xl md:text-3xl font-bold mb-6 max-w-2xl mx-auto text-blue-700 dark:text-blue-300 tracking-tight px-2">Active Polls</h2>
       {polls.length === 0 && <div className="text-gray-500 text-center">No polls yet.</div>}
       <div className="space-y-10 w-full max-w-2xl mx-auto px-2 sm:px-0">
@@ -388,16 +390,18 @@ const VotingPage: React.FC = () => {
           </div>
         ))}
       </div>
-      {/* Sticky bottom bar for actions on mobile */}
-      <div className="fixed bottom-0 left-0 w-full z-40 bg-white/90 dark:bg-gray-900/90 backdrop-blur-lg border-t border-gray-200 dark:border-gray-700 flex sm:hidden justify-center gap-4 py-2 px-2 animate-fade-in">
-        <button
-          className="flex-1 px-4 py-2 bg-gray-100 dark:bg-gray-800 text-blue-600 dark:text-blue-300 rounded-lg shadow font-semibold hover:bg-blue-50 dark:hover:bg-blue-900 active:scale-95 transition focus:outline-none focus:ring-2 focus:ring-blue-400"
-          onClick={handleDeletePastPolls}
-          disabled={deletingPast}
-        >
-          {deletingPast ? 'Deleting...' : 'Delete Past Polls'}
-        </button>
-      </div>
+      {/* Sticky bottom bar for actions on mobile — admins only (BUG-002) */}
+      {isHROrAdmin && (
+        <div className="fixed bottom-0 left-0 w-full z-40 bg-white/90 dark:bg-gray-900/90 backdrop-blur-lg border-t border-gray-200 dark:border-gray-700 flex sm:hidden justify-center gap-4 py-2 px-2 animate-fade-in">
+          <button
+            className="flex-1 px-4 py-2 bg-gray-100 dark:bg-gray-800 text-blue-600 dark:text-blue-300 rounded-lg shadow font-semibold hover:bg-blue-50 dark:hover:bg-blue-900 active:scale-95 transition focus:outline-none focus:ring-2 focus:ring-blue-400"
+            onClick={handleDeletePastPolls}
+            disabled={deletingPast}
+          >
+            {deletingPast ? 'Deleting...' : 'Delete Past Polls'}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

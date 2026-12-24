@@ -130,7 +130,7 @@ const UserPayslip = () => {
           const empData = querySnapshot.docs[0].data() as Employee;
           setEmployee({ id: querySnapshot.docs[0].id, ...empData });
         } else {
-          toast.error("Employee record not found");
+          setEmployee(null);
         }
       } catch (error) {
         console.error("Error finding employee:", error);

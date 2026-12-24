@@ -31,6 +31,15 @@ import AdminSetup from "./pages/AdminSetup";
 import LeaveRequestPage from "./pages/LeaveRequestPage";
 import BugReportPage from "./pages/BugReportPage";
 import AIDashboard from "./components/ai/AIDashboard";
+import Onboarding from "./pages/Onboarding";
+import MyOnboarding from "./pages/MyOnboarding";
+import Offboarding from "./pages/Offboarding";
+import Performance from "./pages/Performance";
+import MyPerformance from "./pages/MyPerformance";
+import Training from "./pages/Training";
+import MyTraining from "./pages/MyTraining";
+import Recruitment from "./pages/Recruitment";
+import AuditLogs from "./pages/AuditLogs";
 import { canAccessRoute } from "./lib/rbac";
 
 
@@ -128,6 +137,15 @@ function App() {
           <Route path="Faqadmin" element={<ProtectedRoute path="/Faqadmin"><FaqAdmin /></ProtectedRoute>} />
           <Route path="complaint-management" element={<ProtectedRoute path="/complaint-management"><ComplaintManagement /></ProtectedRoute>} />
           <Route path="ai-dashboard" element={<ProtectedRoute path="/ai-dashboard"><AIDashboard /></ProtectedRoute>} />
+          <Route path="onboarding" element={<ProtectedRoute path="/onboarding"><Onboarding /></ProtectedRoute>} />
+          <Route path="my-onboarding" element={<ProtectedRoute path="/my-onboarding"><MyOnboarding /></ProtectedRoute>} />
+          <Route path="offboarding" element={<ProtectedRoute path="/offboarding"><Offboarding /></ProtectedRoute>} />
+          <Route path="performance" element={<ProtectedRoute path="/performance"><Performance /></ProtectedRoute>} />
+          <Route path="my-performance" element={<ProtectedRoute path="/my-performance"><MyPerformance /></ProtectedRoute>} />
+          <Route path="training" element={<ProtectedRoute path="/training"><Training /></ProtectedRoute>} />
+          <Route path="my-training" element={<ProtectedRoute path="/my-training"><MyTraining /></ProtectedRoute>} />
+          <Route path="recruitment" element={<ProtectedRoute path="/recruitment"><Recruitment /></ProtectedRoute>} />
+          <Route path="audit-logs" element={<ProtectedRoute path="/audit-logs"><AuditLogs /></ProtectedRoute>} />
 
           <Route path="settings" element={<ProtectedRoute path="/settings"><Settings /></ProtectedRoute>} />
         </Route>

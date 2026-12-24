@@ -1,4 +1,4 @@
-import path from "path";
+﻿import path from "path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -21,7 +21,7 @@ export default defineConfig({
         changeOrigin: true,
       },
       "/google.firestore.v1.Firestore": {
-        target: "http://127.0.0.1:8080",
+        target: "http://127.0.0.1:8082",
         changeOrigin: true,
         ws: true,
       },
@@ -33,3 +33,4 @@ export default defineConfig({
     },
   },
 });
+
